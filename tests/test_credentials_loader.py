@@ -79,6 +79,37 @@ class TestCredentialsLoader(unittest.IsolatedAsyncioTestCase):
         # None/empty handling
         self.assertEqual(compute_credential_signature(None), "")
 
+    def test_compute_credential_signature_ignores_runtime_mutation_when_csv_fields_present(self):
+        """When CSV lineage fields exist, runtime token/session rotations must not drift the signature."""
+        csv_backed = {
+            "broker": "AXIS DIRECT",
+            "client_id": "11939",
+            "api_key": "ak",
+            "api_secret": "as",
+            "token": "runtime_tok_1",
+            "refresh_token": "runtime_ref_1",
+            "public_key": "runtime_pk_1",
+            "csv_token": "",
+            "csv_sid": "",
+            "csv_base_url": "",
+            "csv_sub_account_id": "",
+            "csv_public_key": "",
+            "csv_refresh_token": "",
+        }
+        runtime_rotated = dict(
+            csv_backed,
+            token="runtime_tok_2",
+            refresh_token="runtime_ref_2",
+            public_key="runtime_pk_2",
+            sid="runtime_sid_2",
+            base_url="https://gw.example.com",
+            sub_account_id="sub_2",
+        )
+        self.assertEqual(compute_credential_signature(csv_backed), compute_credential_signature(runtime_rotated))
+
+        csv_edited = dict(runtime_rotated, csv_token="manual_csv_token")
+        self.assertNotEqual(compute_credential_signature(csv_backed), compute_credential_signature(csv_edited))
+
     def test_normalize_dropbox_url(self):
         """Verify Dropbox URL conversion from dl=0 to dl=1 for direct raw file downloads."""
         url_dl0 = "https://www.dropbox.com/s/12345/creds.csv?dl=0"

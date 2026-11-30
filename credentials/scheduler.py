@@ -528,6 +528,7 @@ async def refresh_all_axis_direct_tokens() -> list[str]:
     from models.schemas import Credential
     from credentials.axisdirect import refresh_user_axis_direct_access_token
     from credentials.dynamic_loader import get_dynamic_configured_cids, get_dynamic_credentials
+    from position.blocklist import is_blocked
 
     configured_cids = get_dynamic_configured_cids()
     refreshed_cids = []
@@ -547,6 +548,12 @@ async def refresh_all_axis_direct_tokens() -> list[str]:
     for r in rows:
         cid = str(r[2] or "").strip()
         if configured_cids and cid not in configured_cids:
+            continue
+        clean_cid = cid.replace("RAPID_", "", 1).strip() if cid.startswith("RAPID_") else cid
+        if is_blocked(cid) or (clean_cid != cid and is_blocked(clean_cid)):
+            logger.info(
+                f"⏭️ [AXIS 13-MIN REFRESH] Skipping Failed Auth account {cid} (automatic refresh disabled while blocked)."
+            )
             continue
 
         dyn = get_dynamic_credentials(cid) or {}

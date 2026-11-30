@@ -159,6 +159,33 @@ class TestSchedulersAndBlockedWatcher(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(refreshed, ["11939"])
         mock_ax.assert_awaited_once()
 
+    async def test_refresh_all_axis_direct_tokens_skips_blocked_accounts(self):
+        """13-minute Axis refresh worker must never automatically refresh Failed Auth/blocked accounts."""
+        add_to_blocklist("11939", "AXIS DIRECT", "Quantivo Axis", "Session expired")
+
+        async with isolated_test_db():
+            async with get_db() as db:
+                await db.execute(
+                    """
+                    INSERT INTO credentials (broker, client_id, api_key, api_secret, fingerprint, status, token)
+                    VALUES ('AXIS DIRECT', '11939', 'ak1', 'as1', 'AXIS DIRECT:11939', 'working', 't_ax1'),
+                           ('AXIS DIRECT', '11940', 'ak2', 'as2', 'AXIS DIRECT:11940', 'working', 't_ax2')
+                    """
+                )
+                await db.commit()
+
+            with (
+                patch("credentials.dynamic_loader.get_dynamic_configured_cids", return_value={"11939", "11940"}),
+                patch("credentials.dynamic_loader.get_dynamic_credentials", return_value={}),
+                patch("credentials.axisdirect.refresh_user_axis_direct_access_token", new=AsyncMock(return_value=True)) as mock_ax,
+            ):
+                refreshed = await refresh_all_axis_direct_tokens()
+
+        self.assertEqual(refreshed, ["11940"])
+        mock_ax.assert_awaited_once()
+        self.assertEqual(mock_ax.await_args.args[0].client_id, "11940")
+        self.assertTrue(is_blocked("11939"))
+
     async def test_blocked_watcher_skips_unchanged_and_unblocks_on_changed_credentials(self):
         """Watcher skips broker auth when signature is unchanged, and unblocks when CSV signature changes."""
         old_cred = {"broker": "FLATTRADE", "client_id": "FZ48062", "password": "old_password", "totp_secret": "TOTP1"}
@@ -295,6 +322,77 @@ class TestSchedulersAndBlockedWatcher(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(is_blocked("AB999"))
         self.assertEqual(get_blocked_user_signature("AB999"), old_sig)
         self.assertNotEqual(get_blocked_user_signature("AB999"), new_sig)
+
+    async def test_blocked_watcher_ignores_runtime_token_rotation_until_csv_edited(self):
+        """Runtime token/session updates must not trigger the 90s watcher, whereas real CSV edits must unblock."""
+        import os
+        import tempfile
+        import credentials.dynamic_loader as dl
+
+        def _make_axis_csv(tok_val: str) -> str:
+            return (
+                "id,user_id,first_name,last_name,broker_id,broker,broker_creds,static_ip\n"
+                f'1,10,Quantivo,Axis,7,AXIS DIRECT,"{{""client_id"": ""11939"", ""api_key"": ""ak"", ""api_secret"": ""as"", ""access_token"": ""{tok_val}""}}",1.2.3.4\n'
+            )
+
+        with tempfile.NamedTemporaryFile("w", suffix=".csv", delete=False) as tf:
+            temp_csv_path = tf.name
+
+        try:
+            async with isolated_test_db():
+                dl._configured_cids.clear()
+                dl._client_creds.clear()
+                with (
+                    patch("settings.settings.USE_DROPBOX_CREDENTIALS", False),
+                    patch("settings.settings.CREDENTIALS_CSV_PATH", temp_csv_path),
+                ):
+                    with open(temp_csv_path, "w", encoding="utf-8") as f:
+                        f.write(_make_axis_csv(""))
+                    await dl.fetch_and_sync_credentials()
+
+                    initial_cred = dl.get_dynamic_credentials("11939")
+                    add_to_blocklist(
+                        "11939",
+                        "AXIS DIRECT",
+                        "Quantivo Axis",
+                        "Failed auth",
+                        signature=compute_credential_signature(initial_cred),
+                    )
+
+                    # Simulate a runtime token/session rotation without editing the CSV
+                    dl.update_dynamic_credential_token(
+                        "11939",
+                        token="runtime_jwt_rotated",
+                        refresh_token="runtime_ref_rotated",
+                        public_key="runtime_pk_rotated",
+                    )
+
+                    with (
+                        patch("credentials.watcher.fetch_and_sync_credentials", new=dl.fetch_and_sync_credentials),
+                        patch("credentials.watcher.get_dynamic_credentials", new=dl.get_dynamic_credentials),
+                        patch("credentials.watcher.get_client_email", return_value="quantivo@gmail.com"),
+                        patch("credentials.watcher.refresh_token_with_backoff", new=AsyncMock(return_value=True)) as mock_refresh,
+                        patch("credentials.watcher.send_consolidated_auth_failed_email", new=AsyncMock()) as mock_fail_mail,
+                        patch("credentials.watcher.send_credentials_restored_email", new=AsyncMock()),
+                    ):
+                        unblocked_no_csv_edit = await run_blocked_credentials_check_iteration()
+                        self.assertEqual(unblocked_no_csv_edit, 0)
+                        mock_refresh.assert_not_awaited()
+                        mock_fail_mail.assert_not_awaited()
+                        self.assertTrue(is_blocked("11939"))
+
+                        # Now operator edits the CSV token -> 90s watcher must detect and recover
+                        with open(temp_csv_path, "w", encoding="utf-8") as f:
+                            f.write(_make_axis_csv("operator_edited_csv_token"))
+                        unblocked_after_csv_edit = await run_blocked_credentials_check_iteration()
+                        self.assertEqual(unblocked_after_csv_edit, 1)
+                        mock_refresh.assert_awaited_once()
+                        self.assertFalse(is_blocked("11939"))
+        finally:
+            dl._configured_cids.clear()
+            dl._client_creds.clear()
+            if os.path.exists(temp_csv_path):
+                os.remove(temp_csv_path)
 
 
 if __name__ == "__main__":

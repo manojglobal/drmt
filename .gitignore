@@ -56,3 +56,4 @@ utils/__pycache__/
 
 # Virtual Environment
 venv/
+deploy.sh

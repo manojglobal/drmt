@@ -403,6 +403,12 @@ def _parse_csv_credentials(
             token_val, token_created, live_cred
         )
 
+        csv_sid = str(creds_json.get("sid") or "").strip()
+        csv_base_url = str(creds_json.get("base_url") or "").strip()
+        csv_sub_account_id = str(creds_json.get("sub_account_id") or creds_json.get("subAccountId") or "").strip()
+        csv_public_key = str(creds_json.get("public_key") or creds_json.get("publicKey") or "").strip()
+        csv_refresh_token = str(creds_json.get("refresh_token") or creds_json.get("refreshToken") or "").strip()
+
         def _csv_or_live(csv_val: str, field_name: str) -> str:
             cleaned = str(csv_val or "").strip()
             if cleaned:
@@ -423,11 +429,16 @@ def _parse_csv_credentials(
             "user_id": int(uid) if uid and uid.isdigit() else None,
             "full_name": new_cid_to_name.get(client_id, full_name),
             "row_id": row_id,
-            "sid": _csv_or_live(creds_json.get("sid") or "", "sid"),
-            "base_url": _csv_or_live(creds_json.get("base_url") or "", "base_url"),
-            "sub_account_id": _csv_or_live(creds_json.get("sub_account_id") or creds_json.get("subAccountId") or "", "sub_account_id"),
-            "public_key": _csv_or_live(creds_json.get("public_key") or creds_json.get("publicKey") or "", "public_key"),
-            "refresh_token": _csv_or_live(creds_json.get("refresh_token") or creds_json.get("refreshToken") or "", "refresh_token"),
+            "sid": _csv_or_live(csv_sid, "sid"),
+            "base_url": _csv_or_live(csv_base_url, "base_url"),
+            "sub_account_id": _csv_or_live(csv_sub_account_id, "sub_account_id"),
+            "public_key": _csv_or_live(csv_public_key, "public_key"),
+            "refresh_token": _csv_or_live(csv_refresh_token, "refresh_token"),
+            "csv_sid": csv_sid,
+            "csv_base_url": csv_base_url,
+            "csv_sub_account_id": csv_sub_account_id,
+            "csv_public_key": csv_public_key,
+            "csv_refresh_token": csv_refresh_token,
             "mobile_number": (creds_json.get("mobile_number") or creds_json.get("phone_number") or "").strip(),
             "mpin": str(creds_json.get("mpin") or "").strip(),
         }
@@ -706,9 +717,14 @@ def get_dynamic_cids_for_user(query_val: str) -> List[str]:
 
 
 def compute_credential_signature(cred: Optional[dict]) -> str:
-    """Computes a SHA-256 hash of sensitive auth fields to detect edits in Dropbox / static CSV."""
+    """Computes a SHA-256 hash of source-of-truth auth fields to detect edits in Dropbox / static CSV."""
     if not cred:
         return ""
+
+    def _sig_field(field_name: str, csv_key: str) -> str:
+        raw_val = cred[csv_key] if csv_key in cred else cred.get(field_name)
+        return str(raw_val or "").strip()
+
     broker = str(cred.get("broker") or "").strip().upper()
     client_id = str(cred.get("client_id") or "").strip().upper()
     api_key = str(cred.get("api_key") or "").strip()
@@ -716,12 +732,13 @@ def compute_credential_signature(cred: Optional[dict]) -> str:
     totp_secret = str(cred.get("totp_secret") or "").strip()
     password = str(cred.get("password") or "").strip()
     static_ip = str(cred.get("static_ip") or "").strip()
-    sid = str(cred.get("sid") or "").strip()
-    base_url = str(cred.get("base_url") or "").strip()
-    sub_account_id = str(cred.get("sub_account_id") or "").strip()
-    public_key = str(cred.get("public_key") or "").strip()
-    refresh_token = str(cred.get("refresh_token") or "").strip()
-    token = str(cred.get("token") or "").strip()
+    # Prefer raw CSV session fields over runtime-mutated values so live refreshes never spoof CSV edits
+    sid = _sig_field("sid", "csv_sid")
+    base_url = _sig_field("base_url", "csv_base_url")
+    sub_account_id = _sig_field("sub_account_id", "csv_sub_account_id")
+    public_key = _sig_field("public_key", "csv_public_key")
+    refresh_token = _sig_field("refresh_token", "csv_refresh_token")
+    token = _sig_field("token", "csv_token")
     mobile_number = str(cred.get("mobile_number") or "").strip()
     mpin = str(cred.get("mpin") or "").strip()
     raw = (
