@@ -59,6 +59,12 @@ class Position(BaseModel):
     pnl: float
     cash: float = 0.0
     cash_value: float = 0.0
+    mpp_status: str = ""
+    broker_order_id: str = ""
+    limit_price: float = 0.0
+    order_mode: str = ""
+    mpp_eligible: bool = False
+    auto_chase: bool = True
 
 class ExitedPosition(Position):
     exit_price: float

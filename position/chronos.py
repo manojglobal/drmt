@@ -392,7 +392,15 @@ async def polling_loop(user_id: str, ws: web.WebSocketResponse, credentials: lis
                             standby_line = f"  ⏳ [{cred.broker}:{cred.client_id}{user_label}] LTP: ₹0.00 | Positions: 0 | PnL: ₹0.00 ➔ Standby"
                             await logger_system.info(standby_line)
                 
+                from execution.mpp_monitor import mpp_monitor
+                new_data_models = mpp_monitor.enrich_positions(new_data_models)
                 new_data = [pos.model_dump() for pos in new_data_models]
+
+                for mpp_ev in mpp_monitor.get_events_for_consumer(id(ws)):
+                    await asyncio.wait_for(
+                        ws.send_bytes(json.dumps({"type": "mpp_event", **mpp_ev}).encode("utf-8")),
+                        timeout=3.0
+                    )
                 
                 # 5. Diff Before Push
                 if new_data != last_snapshot:

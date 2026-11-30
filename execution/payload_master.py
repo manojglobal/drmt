@@ -21,13 +21,14 @@ from execution.axis_instruments import get_axis_script_id
 from execution.kotak_instruments import resolve_kotak_exchange_segment
 from execution.flattrade_instruments import resolve_flattrade_exchange
 from execution.alice_instruments import resolve_alice_exchange
+from execution.mpp_eligible import round_tick_price
 
 
 class PayloadMaster:
     """Central factory for building broker-compliant exit/square-off order payloads."""
 
     @staticmethod
-    def build_axis_payload(pos: Position, cred: Credential) -> Dict[str, Any]:
+    def build_axis_payload(pos: Position, cred: Credential, limit_price: Optional[float] = None) -> Dict[str, Any]:
         """Builds Axis Direct order payload with Market Protection Pricing (MPP) for Options."""
         raw_qty = int(pos.quantity)
         if raw_qty == 0:
@@ -49,12 +50,15 @@ class PayloadMaster:
         else:
             exchange_formatted = "BSE_EQ" if ("BSE" in exch_upper) else "NSE_EQ"
 
-        is_option = any(x in sym_upper for x in ("-CE", "-PE", " CE", " PE")) or exch_upper in ("NFO", "BFO")
-        if is_option:
-            order_price = float(pos.ltp) if pos.ltp > 0 else float(pos.avg_price)
-            order_price = round(order_price, 2)
+        if limit_price is not None and limit_price > 0:
+            order_price = round_tick_price(limit_price)
         else:
-            order_price = 0.0
+            is_option = any(x in sym_upper for x in ("-CE", "-PE", " CE", " PE")) or exch_upper in ("NFO", "BFO")
+            if is_option:
+                order_price = float(pos.ltp) if pos.ltp > 0 else float(pos.avg_price)
+                order_price = round(order_price, 2)
+            else:
+                order_price = 0.0
 
         script_id = str(pos.token or "").strip()
         if not script_id.isdigit():
@@ -79,8 +83,12 @@ class PayloadMaster:
         }
 
     @staticmethod
-    def build_kotak_payload(pos: Position) -> Dict[str, str]:
-        """Builds Kotak Neo urlencoded form payload for market exit."""
+    def build_kotak_payload(
+        pos: Position,
+        limit_price: Optional[float] = None,
+        force_limit: bool = False,
+    ) -> Dict[str, str]:
+        """Builds Kotak Neo urlencoded form payload for market or MPP limit exit."""
         kotak_txn = "S" if pos.quantity > 0 else "B"
         qty = abs(pos.quantity)
 
@@ -112,17 +120,22 @@ class PayloadMaster:
             except Exception:
                 pass
 
+        is_limit = force_limit and limit_price is not None and limit_price > 0
+        pr_str = str(round_tick_price(limit_price)) if is_limit else "0"
+        pt_str = "L" if is_limit else "MKT"
+        tp_str = "0" if is_limit else (tok_val or str(pos.token or pos.symbol))
+
         order_values = {
             "am": "NO",
             "dq": "0",
             "es": ex_seg,
             "mp": "0",
             "pc": product_code,
-            "pr": "0",
-            "pt": "MKT",
+            "pr": pr_str,
+            "pt": pt_str,
             "qt": str(qty),
             "rt": "DAY",
-            "tp": tok_val or str(pos.token or pos.symbol),
+            "tp": tp_str,
             "ts": str(pos.symbol).strip(),
             "tt": kotak_txn,
             "ig": str(uuid.uuid4())[:15],
@@ -131,8 +144,13 @@ class PayloadMaster:
         return {"jData": json.dumps(order_values)}
 
     @staticmethod
-    def build_mstock_payload(pos: Position, trading_symbol: str) -> Dict[str, Any]:
-        """Builds MStock OpenAPI regular market exit payload."""
+    def build_mstock_payload(
+        pos: Position,
+        trading_symbol: str,
+        limit_price: Optional[float] = None,
+        force_limit: bool = False,
+    ) -> Dict[str, Any]:
+        """Builds MStock OpenAPI regular market or MPP limit exit payload."""
         prod_type = (pos.product_type or "").upper()
         if prod_type in ("NFO", "BFO", "NCR", "CARRYFORWARD", "NRML"):
             prod_type = "CARRYFORWARD"
@@ -144,6 +162,7 @@ class PayloadMaster:
         tran_type = "SELL" if pos.quantity > 0 else "BUY"
         qty = abs(pos.quantity)
         order_tag = str(uuid.uuid4()).replace("-", "")[:15]
+        is_limit = force_limit and limit_price is not None and limit_price > 0
 
         return {
             "variety": "NORMAL",
@@ -151,10 +170,10 @@ class PayloadMaster:
             "symboltoken": str(pos.token),
             "exchange": pos.exchange,
             "transactiontype": tran_type,
-            "ordertype": "MARKET",
+            "ordertype": "LIMIT" if is_limit else "MARKET",
             "quantity": str(qty),
             "producttype": prod_type,
-            "price": "0",
+            "price": str(round_tick_price(limit_price)) if is_limit else "0",
             "triggerprice": "0",
             "squareoff": "0",
             "stoploss": "0",
@@ -187,7 +206,12 @@ class PayloadMaster:
         return "INTRADAY" if is_sdk else "MIS"
 
     @staticmethod
-    def build_alice_web_payload(pos: Position, cred: Optional[Credential] = None) -> List[Dict[str, Any]]:
+    def build_alice_web_payload(
+        pos: Position,
+        cred: Optional[Credential] = None,
+        limit_price: Optional[float] = None,
+        force_limit: bool = False,
+    ) -> List[Dict[str, Any]]:
         """Builds Alice Blue ANT Web OMK order payload."""
         trans_type = "S" if pos.quantity > 0 else "B"
         qty = abs(pos.quantity)
@@ -195,6 +219,8 @@ class PayloadMaster:
         prod = PayloadMaster._resolve_alice_product(pos.product_type, exch, is_sdk=False)
         cid = (cred.client_id if cred and cred.client_id else getattr(pos, "client_id", "DRMT_DEFAULT")) or "DRMT_DEFAULT"
         device_id = hashlib.md5(f"DRMT_ALICE_{cid}".encode()).hexdigest()
+        is_limit = force_limit and limit_price is not None and limit_price > 0
+        price_val = round_tick_price(limit_price) if is_limit else 0
 
         return [{
             "deviceNumber": device_id,
@@ -203,9 +229,9 @@ class PayloadMaster:
             "tradingSymbol": pos.symbol,
             "ltp": "",
             "qty": str(qty),
-            "price": 0,
+            "price": price_val,
             "product": prod,
-            "priceType": "MKT",
+            "priceType": "LMT" if is_limit else "MKT",
             "orderType": "Regular",
             "transType": trans_type,
             "ret": "DAY",
@@ -219,19 +245,26 @@ class PayloadMaster:
         }]
 
     @staticmethod
-    def build_alice_sdk_payload(pos: Position, cred: Optional[Credential] = None) -> List[Dict[str, Any]]:
-        """Builds Alice Blue Open-API SDK order payload with marketable limit safeguard."""
+    def build_alice_sdk_payload(
+        pos: Position,
+        cred: Optional[Credential] = None,
+        limit_price: Optional[float] = None,
+    ) -> List[Dict[str, Any]]:
+        """Builds Alice Blue Open-API SDK order payload with explicit MPP or marketable limit safeguard."""
         trans_type = "SELL" if pos.quantity > 0 else "BUY"
         qty = abs(pos.quantity)
         exch = resolve_alice_exchange(pos.exchange, pos.symbol)
         prod = PayloadMaster._resolve_alice_product(pos.product_type, exch, is_sdk=True)
 
-        base_price = pos.ltp if (pos.ltp and pos.ltp > 0) else (pos.avg_price if (pos.avg_price and pos.avg_price > 0) else 0.0)
-        if base_price > 0:
-            raw_price = max(0.05, base_price * 0.99) if trans_type == "SELL" else (base_price * 1.01)
-            limit_price = round(round(raw_price / 0.05) * 0.05, 2)
+        if limit_price is not None and limit_price > 0:
+            order_limit_price = round_tick_price(limit_price)
         else:
-            limit_price = 0.05
+            base_price = pos.ltp if (pos.ltp and pos.ltp > 0) else (pos.avg_price if (pos.avg_price and pos.avg_price > 0) else 0.0)
+            if base_price > 0:
+                raw_price = max(0.05, base_price * 0.99) if trans_type == "SELL" else (base_price * 1.01)
+                order_limit_price = round_tick_price(raw_price)
+            else:
+                order_limit_price = 0.05
 
         cid = (cred.client_id if cred and cred.client_id else getattr(pos, "client_id", "DRMT_DEFAULT")) or "DRMT_DEFAULT"
         device_id = hashlib.md5(f"DRMT_ALICE_{cid}".encode()).hexdigest()
@@ -245,34 +278,42 @@ class PayloadMaster:
             "orderComplexity": "REGULAR",
             "orderType": "LIMIT",
             "validity": "DAY",
-            "price": limit_price,
+            "price": order_limit_price,
             "disclosedQuantity": 0,
             "orderTag": "DRMT_EXIT",
             "deviceId": device_id,
         }]
 
     @staticmethod
-    def build_flattrade_payload(pos: Position, cred: Credential) -> Dict[str, Any]:
+    def _resolve_flattrade_prd(product_type: Any) -> str:
+        """Maps normalized product types into Flattrade single-letter product codes."""
+        prod_type = str(product_type or "").upper()
+        if prod_type in ("CNC", "DELIVERY", "C"):
+            return "C"
+        if prod_type in ("NRML", "NORMAL", "CARRYFORWARD", "M"):
+            return "M"
+        if prod_type in ("MIS", "INTRADAY", "I"):
+            return "I"
+        if prod_type in ("BO", "B"):
+            return "B"
+        if prod_type in ("CO", "H"):
+            return "H"
+        return prod_type
+
+    @staticmethod
+    def build_flattrade_payload(
+        pos: Position,
+        cred: Credential,
+        limit_price: Optional[float] = None,
+        force_limit: bool = False,
+    ) -> Dict[str, Any]:
         """Builds Flattrade Shoonya JSON order payload."""
         tran_type = "S" if pos.quantity > 0 else "B"
         qty = abs(pos.quantity)
-
-        prod_type = (pos.product_type or "").upper()
-        if prod_type in ("CNC", "DELIVERY", "C"):
-            prd = "C"
-        elif prod_type in ("NRML", "NORMAL", "CARRYFORWARD", "M"):
-            prd = "M"
-        elif prod_type in ("MIS", "INTRADAY", "I"):
-            prd = "I"
-        elif prod_type in ("BO", "B"):
-            prd = "B"
-        elif prod_type in ("CO", "H"):
-            prd = "H"
-        else:
-            prd = prod_type
-
+        prd = PayloadMaster._resolve_flattrade_prd(pos.product_type)
         exch = resolve_flattrade_exchange(pos.exchange, pos.symbol)
         app_inst_id = str(uuid.uuid4())
+        is_limit = force_limit and limit_price is not None and limit_price > 0
 
         return {
             "uid": cred.client_id,
@@ -280,10 +321,10 @@ class PayloadMaster:
             "exch": exch,
             "tsym": pos.symbol,
             "qty": str(qty),
-            "prc": "0",
+            "prc": str(round_tick_price(limit_price)) if is_limit else "0",
             "prd": prd,
             "trantype": tran_type,
-            "prctyp": "MKT",
+            "prctyp": "LMT" if is_limit else "MKT",
             "ret": "DAY",
             "remarks": app_inst_id,
             "app_inst_id": app_inst_id,
@@ -298,42 +339,32 @@ class PayloadMaster:
         return f"jData={safe_j_data}&jKey={j_key or ''}"
 
     @staticmethod
-    def build_flattrade_sdk_payload(pos: Position, cred: Credential) -> str:
+    def build_flattrade_sdk_payload(
+        pos: Position,
+        cred: Credential,
+        limit_price: Optional[float] = None,
+    ) -> str:
         """Builds Flattrade Pi Connect form-encoded order payload (jData=...&jKey=...)."""
         tran_type = "S" if pos.quantity > 0 else "B"
         qty = abs(pos.quantity)
-
-        prod_type = (pos.product_type or "").upper()
-        if prod_type in ("CNC", "DELIVERY", "C"):
-            prd = "C"
-        elif prod_type in ("NRML", "NORMAL", "CARRYFORWARD", "M"):
-            prd = "M"
-        elif prod_type in ("MIS", "INTRADAY", "I"):
-            prd = "I"
-        elif prod_type in ("BO", "B"):
-            prd = "B"
-        elif prod_type in ("CO", "H"):
-            prd = "H"
-        else:
-            prd = prod_type
-
+        prd = PayloadMaster._resolve_flattrade_prd(pos.product_type)
         exch = resolve_flattrade_exchange(pos.exchange, pos.symbol)
         remarks = str(uuid.uuid4()).replace("-", "")[:15]
 
-        # Calculate marketable limit price to satisfy Flattrade ALGO_CHK rule (MKT orders rejected for API)
-        base_price = float(pos.ltp) if (pos.ltp and pos.ltp > 0) else (float(pos.avg_price) if (pos.avg_price and pos.avg_price > 0) else 0.0)
-        sym_upper = str(pos.symbol or "").upper()
-        is_option = any(x in sym_upper for x in ("-CE", "-PE", " CE", " PE")) or str(pos.exchange).upper() in ("NFO", "BFO")
-        buffer_pct = 0.05 if is_option else 0.01
-
-        if base_price > 0:
-            if tran_type == "S":
-                raw_price = max(0.05, base_price * (1.0 - buffer_pct))
-            else:
-                raw_price = base_price * (1.0 + buffer_pct)
-            limit_price = round(round(raw_price / 0.05) * 0.05, 2)
+        if limit_price is not None and limit_price > 0:
+            order_limit_price = round_tick_price(limit_price)
         else:
-            limit_price = 0.05
+            # Calculate marketable limit price to satisfy Flattrade ALGO_CHK rule (MKT orders rejected for API)
+            base_price = float(pos.ltp) if (pos.ltp and pos.ltp > 0) else (float(pos.avg_price) if (pos.avg_price and pos.avg_price > 0) else 0.0)
+            sym_upper = str(pos.symbol or "").upper()
+            is_option = any(x in sym_upper for x in ("-CE", "-PE", " CE", " PE")) or str(pos.exchange).upper() in ("NFO", "BFO")
+            buffer_pct = 0.05 if is_option else 0.01
+
+            if base_price > 0:
+                raw_price = max(0.05, base_price * (1.0 - buffer_pct)) if tran_type == "S" else base_price * (1.0 + buffer_pct)
+                order_limit_price = round_tick_price(raw_price)
+            else:
+                order_limit_price = 0.05
 
         j_data = json.dumps({
             "uid": cred.client_id,
@@ -341,7 +372,7 @@ class PayloadMaster:
             "exch": exch,
             "tsym": pos.symbol,
             "qty": str(qty),
-            "prc": str(limit_price),
+            "prc": str(order_limit_price),
             "prd": prd,
             "trantype": tran_type,
             "prctyp": "LMT",
@@ -352,8 +383,12 @@ class PayloadMaster:
         return PayloadMaster.encode_flattrade_sdk_form(j_data, cred.token)
 
     @staticmethod
-    def build_fyers_payload(pos: Position) -> Dict[str, Any]:
-        """Builds Fyers API v3 market exit order payload."""
+    def build_fyers_payload(
+        pos: Position,
+        limit_price: Optional[float] = None,
+        force_limit: bool = False,
+    ) -> Dict[str, Any]:
+        """Builds Fyers API v3 market or MPP limit exit order payload."""
         tran_type = -1 if pos.quantity > 0 else 1
         qty = abs(pos.quantity)
 
@@ -369,13 +404,15 @@ class PayloadMaster:
         else:
             fyers_product = "INTRADAY"
 
+        is_limit = force_limit and limit_price is not None and limit_price > 0
+
         return {
             "symbol": pos.symbol,
             "qty": qty,
-            "type": 2,  # Market order
+            "type": 1 if is_limit else 2,
             "side": tran_type,
             "productType": fyers_product,
-            "limitPrice": 0,
+            "limitPrice": round_tick_price(limit_price) if is_limit else 0,
             "stopPrice": 0,
             "validity": "DAY",
             "disclosedQty": 0,

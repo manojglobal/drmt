@@ -29,6 +29,7 @@ TEST_SUITES = [
     ("Chronos & Blocklist", "tests.test_chronos_blocklist"),
     ("Execution & Payloads", "tests.test_execution_payloads"),
     ("Execution Engine & Exits", "tests.test_execution_engine"),
+    ("MPP Flow & Edit Controls", "tests.test_mpp_flow"),
     ("Schedulers & Blocked Watcher", "tests.test_schedulers_watcher"),
     ("API Routes & Auth", "tests.test_api_routes"),
     ("Logging, Email & Web SPA", "tests.test_logging_email_web"),

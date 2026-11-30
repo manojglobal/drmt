@@ -851,6 +851,186 @@ function CustomFilterDropdown({ label, options, value, onChange, disabled }) {
 /* ═══════════════════════════════════════════
    DRAGGABLE CONFIRMATION MODAL (ORIGINAL UI)
    ═══════════════════════════════════════════ */
+const buildMppPositionKey = (p) => {
+    if (!p) return '';
+    return [p.broker, p.client_id, p.symbol, p.exchange, p.product_type]
+        .map(v => String(v || '').trim().toUpperCase())
+        .join(':');
+};
+
+const roundTickPrice = (val) => {
+    const n = Number(val);
+    if (!Number.isFinite(n) || n <= 0) return '';
+    return (Math.max(0.05, Math.round(n / 0.05) * 0.05)).toFixed(2);
+};
+
+function DraggableEditMppModal({ order, livePosition, onClose, onSave, onCancelOrder, busy }) {
+    if (!order) return null;
+
+    const currentPos = livePosition || order;
+    const liveLtp = Number(currentPos.ltp || 0);
+    const chaseSec = order.chase_interval_sec || (String(order.instrument_type || '').toUpperCase() === 'OPTIDX' ? 5 : 30);
+
+    const [limitInput, setLimitInput] = useState(() => roundTickPrice(order.limit_price || liveLtp) || '');
+    const [autoChase, setAutoChase] = useState(() => order.auto_chase !== false);
+    const [localError, setLocalError] = useState('');
+
+    useEffect(() => {
+        setLimitInput(roundTickPrice(order.limit_price || liveLtp) || '');
+        setAutoChase(order.auto_chase !== false);
+        setLocalError('');
+    }, [order.broker_order_id, order.position_key]);
+
+    const [pos, setPos] = useState(() => {
+        const defaultW = 440;
+        const defaultH = 340;
+        const x = Math.max(16, Math.round((window.innerWidth - defaultW) / 2));
+        const y = Math.max(48, Math.round((window.innerHeight - defaultH) / 3));
+        return { x, y };
+    });
+    const [isDragging, setIsDragging] = useState(false);
+    const dragRef = useRef({ startX: 0, startY: 0, initX: 0, initY: 0 });
+    const modalRef = useRef(null);
+
+    const handleMouseDown = (e) => {
+        if (e.button !== 0 || e.target.closest('button')) return;
+        setIsDragging(true);
+        dragRef.current = { startX: e.clientX, startY: e.clientY, initX: pos.x, initY: pos.y };
+        e.preventDefault();
+    };
+
+    const handleTouchStart = (e) => {
+        if (e.target.closest('button') || !e.touches[0]) return;
+        const t = e.touches[0];
+        setIsDragging(true);
+        dragRef.current = { startX: t.clientX, startY: t.clientY, initX: pos.x, initY: pos.y };
+    };
+
+    useEffect(() => {
+        if (!isDragging) return;
+        const moveTo = (cx, cy) => {
+            const dx = cx - dragRef.current.startX;
+            const dy = cy - dragRef.current.startY;
+            const el = modalRef.current;
+            const w = el ? el.offsetWidth : 440;
+            const h = el ? el.offsetHeight : 340;
+            setPos({
+                x: Math.min(Math.max(10, dragRef.current.initX + dx), Math.max(10, window.innerWidth - w - 10)),
+                y: Math.min(Math.max(10, dragRef.current.initY + dy), Math.max(10, window.innerHeight - h - 10))
+            });
+        };
+        const handleMouseMove = (e) => moveTo(e.clientX, e.clientY);
+        const handleTouchMove = (e) => { if (e.touches[0]) moveTo(e.touches[0].clientX, e.touches[0].clientY); };
+        const handleEnd = () => setIsDragging(false);
+        window.addEventListener('mousemove', handleMouseMove);
+        window.addEventListener('mouseup', handleEnd);
+        window.addEventListener('touchmove', handleTouchMove, { passive: true });
+        window.addEventListener('touchend', handleEnd);
+        return () => {
+            window.removeEventListener('mousemove', handleMouseMove);
+            window.removeEventListener('mouseup', handleEnd);
+            window.removeEventListener('touchmove', handleTouchMove);
+            window.removeEventListener('touchend', handleEnd);
+        };
+    }, [isDragging]);
+
+    const handleSubmit = (e) => {
+        e.preventDefault();
+        const parsed = Number(limitInput);
+        if (!Number.isFinite(parsed) || parsed <= 0) {
+            setLocalError('Please enter a valid positive limit price.');
+            return;
+        }
+        setLocalError('');
+        onSave(order, parsed, autoChase);
+    };
+
+    return (
+        <div className="modal-overlay">
+            <div
+                ref={modalRef}
+                className={`modal-content draggable-modal-content ${isDragging ? 'is-dragging' : ''}`}
+                style={{ left: `${pos.x}px`, top: `${pos.y}px` }}
+            >
+                <div className="modal-header-draggable" onMouseDown={handleMouseDown} onTouchStart={handleTouchStart}>
+                    <h3>Edit Limit Price</h3>
+                    <button type="button" className="modal-close-icon-btn" onClick={onClose} title="Close">✕</button>
+                </div>
+
+                <div className="mpp-modal-summary">
+                    <div className="mpp-summary-top">
+                        <span className="font-semibold">{order.symbol}</span>
+                        <span className="polling-badge">{order.instrument_type || 'OPT'}</span>
+                    </div>
+                    <div className="mpp-summary-grid">
+                        <span>Broker: <strong>{order.broker}</strong> ({order.client_id})</span>
+                        <span>Qty: <strong className="tabular">{order.quantity}</strong></span>
+                        <span>Order: <strong className="tabular">{order.broker_order_id}</strong></span>
+                        <span>Live LTP: <strong className="tabular">₹{liveLtp.toFixed(2)}</strong></span>
+                    </div>
+                </div>
+
+                <form onSubmit={handleSubmit}>
+                    <div className="form-group mpp-form-group">
+                        <label htmlFor="mpp-limit-input">Limit Price (₹)</label>
+                        <div className="mpp-input-group">
+                            <input
+                                id="mpp-limit-input"
+                                type="number"
+                                step="0.05"
+                                min="0.05"
+                                className="tabular"
+                                value={limitInput}
+                                onChange={e => setLimitInput(e.target.value)}
+                                disabled={busy}
+                                autoFocus
+                            />
+                            <button
+                                type="button"
+                                className="mpp-btn-secondary mpp-snap-btn"
+                                disabled={busy || liveLtp <= 0}
+                                onClick={() => setLimitInput(roundTickPrice(liveLtp))}
+                                title="Set limit price to current live LTP"
+                            >
+                                Snap LTP
+                            </button>
+                        </div>
+                    </div>
+
+                    <label className="mpp-chase-row">
+                        <input
+                            type="checkbox"
+                            checked={autoChase}
+                            onChange={e => setAutoChase(e.target.checked)}
+                            disabled={busy}
+                        />
+                        <span>Auto-chase live LTP ({chaseSec}s interval)</span>
+                    </label>
+
+                    {localError && <div className="error-alert mpp-error-inline">{localError}</div>}
+
+                    <div className="modal-actions mpp-modal-footer">
+                        <button
+                            type="button"
+                            onClick={() => onCancelOrder(order)}
+                            className="btn-action-close mpp-footer-cancel-order"
+                            disabled={busy}
+                        >
+                            Cancel Order
+                        </button>
+                        <div className="mpp-footer-right">
+                            <button type="button" onClick={onClose} className="btn-cancel" disabled={busy}>Close</button>
+                            <button type="submit" className="btn-primary mpp-footer-save" disabled={busy}>
+                                {busy ? 'Saving...' : 'Update Limit'}
+                            </button>
+                        </div>
+                    </div>
+                </form>
+            </div>
+        </div>
+    );
+}
+
 function DraggableConfirmationModal({ modalConfig }) {
     if (!modalConfig) return null;
 
@@ -1039,8 +1219,160 @@ function Dashboard({ user, onLogout }) {
 
     /* ── Modal & Exit ── */
     const [modalConfig, setModalConfig] = useState(null);
+    const [editMppOrder, setEditMppOrder] = useState(null);
+    const [pendingMppList, setPendingMppList] = useState([]);
+    const [mppBusyKey, setMppBusyKey] = useState(null);
+    const [pendingOnly, setPendingOnly] = useState(false);
     const [isExiting, setIsExiting] = useState(false);
     const isActionLocked = isExiting || isExporting || isLoggingOut;
+
+    const fetchPendingMpp = async () => {
+        try {
+            const res = await fetch('/api/mpp/pending');
+            if (res.ok) {
+                const data = await res.json();
+                if (data && Array.isArray(data.orders)) {
+                    setPendingMppList(data.orders);
+                }
+            }
+        } catch (e) {
+            console.debug("Failed to fetch pending MPP orders:", e);
+        }
+    };
+
+    useEffect(() => {
+        fetchPendingMpp();
+    }, []);
+
+    const mergedPendingMpp = useMemo(() => {
+        const byKey = new Map();
+        (positions || []).forEach(p => {
+            if (p && p.mpp_status === 'PENDING') {
+                const k = buildMppPositionKey(p);
+                byKey.set(k, { ...p, position_key: k });
+            }
+        });
+        (pendingMppList || []).forEach(o => {
+            if (!o) return;
+            const k = o.position_key || buildMppPositionKey(o);
+            const existing = byKey.get(k);
+            if (!existing) {
+                byKey.set(k, { ...o, position_key: k });
+            } else {
+                byKey.set(k, {
+                    ...o,
+                    ...existing,
+                    instrument_type: o.instrument_type || existing.instrument_type,
+                    chase_interval_sec: o.chase_interval_sec || existing.chase_interval_sec,
+                    position_key: k,
+                });
+            }
+        });
+        return Array.from(byKey.values());
+    }, [positions, pendingMppList]);
+
+    useEffect(() => {
+        if (mergedPendingMpp.length === 0 && pendingOnly) {
+            setPendingOnly(false);
+        }
+    }, [mergedPendingMpp.length, pendingOnly]);
+
+    const handleSaveMppLimit = async (order, newPrice, autoChase) => {
+        const posKey = order.position_key || buildMppPositionKey(order);
+        const busyId = order.broker_order_id || posKey;
+        setMppBusyKey(busyId);
+        try {
+            const res = await fetch('/api/mpp/update-limit', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    position_key: posKey,
+                    broker_order_id: order.broker_order_id,
+                    broker: order.broker,
+                    client_id: order.client_id,
+                    limit_price: newPrice,
+                    auto_chase: autoChase,
+                }),
+            });
+            const data = await res.json();
+            if (res.ok && data.success) {
+                addToast(`✏️ Updated ${order.symbol} limit to ₹${Number(data.limit_price || newPrice).toFixed(2)}`, 'success');
+                setPositions(prev => prev.map(p =>
+                    buildMppPositionKey(p) === posKey
+                        ? { ...p, limit_price: data.limit_price ?? newPrice, auto_chase: data.auto_chase ?? autoChase }
+                        : p
+                ));
+                setPendingMppList(prev => prev.map(o =>
+                    (o.position_key || buildMppPositionKey(o)) === posKey
+                        ? { ...o, limit_price: data.limit_price ?? newPrice, auto_chase: data.auto_chase ?? autoChase }
+                        : o
+                ));
+                setEditMppOrder(null);
+            } else if (data.status === 'EXECUTED') {
+                addToast(`✅ ${data.message || `${order.symbol} already filled`}`, 'success');
+                setPositions(prev => prev.filter(p => buildMppPositionKey(p) !== posKey));
+                setPendingMppList(prev => prev.filter(o => (o.position_key || buildMppPositionKey(o)) !== posKey));
+                setEditMppOrder(null);
+                fetchExecutedPositions();
+            } else if (data.status === 'CANCELLED') {
+                addToast(`🚫 ${data.message || `${order.symbol} cancelled`}`, 'warning');
+                setPositions(prev => prev.map(p =>
+                    buildMppPositionKey(p) === posKey
+                        ? { ...p, mpp_status: '', broker_order_id: '', limit_price: 0 }
+                        : p
+                ));
+                setPendingMppList(prev => prev.filter(o => (o.position_key || buildMppPositionKey(o)) !== posKey));
+                setEditMppOrder(null);
+            } else {
+                addToast(`❌ ${data.message || 'Failed to update MPP limit price'}`, 'error');
+            }
+        } catch (err) {
+            addToast(`❌ Network error updating limit price`, 'error');
+        } finally {
+            setMppBusyKey(null);
+        }
+    };
+
+    const handleCancelMppOrder = async (order) => {
+        const posKey = order.position_key || buildMppPositionKey(order);
+        const busyId = order.broker_order_id || posKey;
+        setMppBusyKey(busyId);
+        try {
+            const res = await fetch('/api/mpp/cancel', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    position_key: posKey,
+                    broker_order_id: order.broker_order_id,
+                    broker: order.broker,
+                    client_id: order.client_id,
+                }),
+            });
+            const data = await res.json();
+            if ((res.ok && data.success) || data.status === 'CANCELLED') {
+                addToast(`🚫 Cancelled MPP order for ${order.symbol} — position unlocked`, 'info');
+                setPositions(prev => prev.map(p =>
+                    buildMppPositionKey(p) === posKey
+                        ? { ...p, mpp_status: '', broker_order_id: '', limit_price: 0 }
+                        : p
+                ));
+                setPendingMppList(prev => prev.filter(o => (o.position_key || buildMppPositionKey(o)) !== posKey));
+                setEditMppOrder(prev => (prev && buildMppPositionKey(prev) === posKey ? null : prev));
+            } else if (data.status === 'EXECUTED') {
+                addToast(`✅ ${data.message || `${order.symbol} already executed`}`, 'success');
+                setPositions(prev => prev.filter(p => buildMppPositionKey(p) !== posKey));
+                setPendingMppList(prev => prev.filter(o => (o.position_key || buildMppPositionKey(o)) !== posKey));
+                setEditMppOrder(null);
+                fetchExecutedPositions();
+            } else {
+                addToast(`❌ ${data.message || 'Broker rejected order cancellation'}`, 'error');
+            }
+        } catch (err) {
+            addToast(`❌ Network error cancelling MPP order`, 'error');
+        } finally {
+            setMppBusyKey(null);
+        }
+    };
 
     /* ── Toast helper ── */
     const addToast = (message, type = 'info') => {
@@ -1128,6 +1460,34 @@ function Dashboard({ user, onLogout }) {
                         const realPos = (msg.data || []).filter(p => p && p.broker && !p.broker.toUpperCase().includes('FAKE'));
                         setPositions(realPos);
                         setLastSync(new Date().toLocaleTimeString());
+                        setPendingMppList(
+                            realPos
+                                .filter(p => p.mpp_status === 'PENDING')
+                                .map(p => ({ ...p, position_key: buildMppPositionKey(p) }))
+                        );
+                    } else if (msg.type === "mpp_event") {
+                        if (msg.status === "EXECUTED") {
+                            addToast(`✅ MPP Filled: ${msg.broker} ${msg.symbol} @ ₹${Number(msg.traded_price || 0).toFixed(2)}`, "success");
+                            setPositions(prev => prev.filter(p => buildMppPositionKey(p) !== msg.position_key && p.id !== msg.position_id));
+                            setPendingMppList(prev => prev.filter(o => (o.position_key || buildMppPositionKey(o)) !== msg.position_key));
+                            setEditMppOrder(prev => (prev && buildMppPositionKey(prev) === msg.position_key ? null : prev));
+                            fetchExecutedPositions();
+                        } else if (msg.status === "CANCELLED") {
+                            addToast(`🚫 MPP Cancelled: ${msg.broker} ${msg.symbol} (${msg.reason || 'Unlocked'})`, "warning");
+                            setPositions(prev => prev.map(p =>
+                                buildMppPositionKey(p) === msg.position_key
+                                    ? { ...p, mpp_status: '', broker_order_id: '', limit_price: 0 }
+                                    : p
+                            ));
+                            setPendingMppList(prev => prev.filter(o => (o.position_key || buildMppPositionKey(o)) !== msg.position_key));
+                            setEditMppOrder(prev => (prev && buildMppPositionKey(prev) === msg.position_key ? null : prev));
+                        } else if (msg.status === "UPDATED") {
+                            setPositions(prev => prev.map(p =>
+                                buildMppPositionKey(p) === msg.position_key
+                                    ? { ...p, limit_price: msg.limit_price, auto_chase: msg.auto_chase }
+                                    : p
+                            ));
+                        }
                     } else if (msg.type === "status") {
                         setWsConnected(msg.connected);
                     } else if (msg.type === "error") {
@@ -1190,42 +1550,45 @@ function Dashboard({ user, onLogout }) {
 
     /* ── Filtered positions ── */
     const filteredPositions = useMemo(() => {
-        return positions.filter(pos => {
-            if (selectedBroker !== 'ALL' && pos.broker !== selectedBroker) return false;
-            const displayName = getDisplayUsername(pos);
-            if (selectedUser !== 'ALL' && displayName !== selectedUser && pos.client_id !== selectedUser) return false;
-            if (selectedTradeType !== 'ALL') {
-                const side = (pos.transaction_type || pos.transaction || (pos.quantity > 0 ? 'BUY' : 'SELL')).toUpperCase();
-                if (side !== selectedTradeType) return false;
-            }
-            if (selectedProduct === 'INTRADAY' || selectedProduct === 'Intraday') {
-                const pt = getPositionProduct(pos);
-                if (!isIntradayProduct(pt)) return false;
-            } else if (selectedProduct === 'HOLDING' || selectedProduct === 'HOLDING_DAY' || selectedProduct === 'Holding') {
-                const pt = getPositionProduct(pos);
-                if (isIntradayProduct(pt)) return false;
-            }
-            const pnlVal = typeof pos.pnl === 'number' ? pos.pnl : parseFloat(pos.pnl || 0);
-            if (selectedPnlStatus === 'GAINER' || selectedPnlStatus === 'Gainer') {
-                if (pnlVal <= 0) return false;
-            } else if (selectedPnlStatus === 'LOSER' || selectedPnlStatus === 'Loser') {
-                if (pnlVal >= 0) return false;
-            }
-            if (debouncedSearchQuery.trim() !== '') {
-                const q = debouncedSearchQuery.toLowerCase().trim();
-                const matchSymbol = (pos.symbol || '').toLowerCase().includes(q);
-                const matchClient = (displayName + ' ' + (pos.client_id || '')).toLowerCase().includes(q);
-                const matchBroker = (pos.broker || '').toLowerCase().includes(q);
-                const matchExchange = (pos.exchange || '').toLowerCase().includes(q);
-                const matchToken = (pos.token || '').toLowerCase().includes(q);
-                if (!matchSymbol && !matchClient && !matchBroker && !matchExchange && !matchToken) return false;
-            }
-            return true;
-        });
-    }, [positions, selectedBroker, selectedUser, selectedTradeType, selectedProduct, selectedPnlStatus, debouncedSearchQuery]);
+        return positions
+            .filter(pos => {
+                if (pendingOnly && pos.mpp_status !== 'PENDING') return false;
+                if (selectedBroker !== 'ALL' && pos.broker !== selectedBroker) return false;
+                const displayName = getDisplayUsername(pos);
+                if (selectedUser !== 'ALL' && displayName !== selectedUser && pos.client_id !== selectedUser) return false;
+                if (selectedTradeType !== 'ALL') {
+                    const side = (pos.transaction_type || pos.transaction || (pos.quantity > 0 ? 'BUY' : 'SELL')).toUpperCase();
+                    if (side !== selectedTradeType) return false;
+                }
+                if (selectedProduct === 'INTRADAY' || selectedProduct === 'Intraday') {
+                    const pt = getPositionProduct(pos);
+                    if (!isIntradayProduct(pt)) return false;
+                } else if (selectedProduct === 'HOLDING' || selectedProduct === 'HOLDING_DAY' || selectedProduct === 'Holding') {
+                    const pt = getPositionProduct(pos);
+                    if (isIntradayProduct(pt)) return false;
+                }
+                const pnlVal = typeof pos.pnl === 'number' ? pos.pnl : parseFloat(pos.pnl || 0);
+                if (selectedPnlStatus === 'GAINER' || selectedPnlStatus === 'Gainer') {
+                    if (pnlVal <= 0) return false;
+                } else if (selectedPnlStatus === 'LOSER' || selectedPnlStatus === 'Loser') {
+                    if (pnlVal >= 0) return false;
+                }
+                if (debouncedSearchQuery.trim() !== '') {
+                    const q = debouncedSearchQuery.toLowerCase().trim();
+                    const matchSymbol = (pos.symbol || '').toLowerCase().includes(q);
+                    const matchClient = (displayName + ' ' + (pos.client_id || '')).toLowerCase().includes(q);
+                    const matchBroker = (pos.broker || '').toLowerCase().includes(q);
+                    const matchExchange = (pos.exchange || '').toLowerCase().includes(q);
+                    const matchToken = (pos.token || '').toLowerCase().includes(q);
+                    if (!matchSymbol && !matchClient && !matchBroker && !matchExchange && !matchToken) return false;
+                }
+                return true;
+            })
+            .sort((a, b) => (b.mpp_status === 'PENDING' ? 1 : 0) - (a.mpp_status === 'PENDING' ? 1 : 0));
+    }, [positions, pendingOnly, selectedBroker, selectedUser, selectedTradeType, selectedProduct, selectedPnlStatus, debouncedSearchQuery]);
 
     /* Reset to page 1 on filter change */
-    useEffect(() => { setCurrentPage(1); }, [searchQuery, selectedBroker, selectedUser, selectedTradeType, selectedProduct, selectedPnlStatus]);
+    useEffect(() => { setCurrentPage(1); }, [searchQuery, pendingOnly, selectedBroker, selectedUser, selectedTradeType, selectedProduct, selectedPnlStatus]);
 
     /* Pagination */
     const totalPages = Math.max(1, Math.ceil(filteredPositions.length / pageSize));
@@ -1241,12 +1604,13 @@ function Dashboard({ user, onLogout }) {
         setSelectedIds(newSet);
     };
 
-    const isAllPageSelected = paginatedPositions.length > 0 && paginatedPositions.every(p => selectedIds.has(p.id));
+    const selectablePagePositions = paginatedPositions.filter(p => p.mpp_status !== 'PENDING');
+    const isAllPageSelected = selectablePagePositions.length > 0 && selectablePagePositions.every(p => selectedIds.has(p.id));
 
     const handleSelectAllPage = (e) => {
         const newSet = new Set(selectedIds);
         if (e.target.checked) {
-            paginatedPositions.forEach(p => newSet.add(p.id));
+            selectablePagePositions.forEach(p => newSet.add(p.id));
         } else {
             paginatedPositions.forEach(p => newSet.delete(p.id));
         }
@@ -1258,26 +1622,37 @@ function Dashboard({ user, onLogout }) {
     /* ── Close / Close-All ── */
     const handleCloseAction = () => {
         if (selectedIds.size > 0) {
-            const count = selectedIds.size;
-            const targetPositions = positions.filter(p => selectedIds.has(p.id));
+            const selectedRows = positions.filter(p => selectedIds.has(p.id));
+            const targetPositions = selectedRows.filter(p => p.mpp_status !== 'PENDING');
+            if (targetPositions.length === 0) {
+                addToast("Selected position(s) already have active pending MPP orders.", "info");
+                return;
+            }
+            const count = targetPositions.length;
+            const hasMpp = targetPositions.some(p => p.mpp_eligible);
             setModalConfig({
-                title: "Confirm Market Exit",
+                title: hasMpp ? "Confirm Exit (MPP Limit / Market)" : "Confirm Market Exit",
                 positions: targetPositions,
-                message: `Are you sure you want to Market Exit ${count} selected position${count > 1 ? 's' : ''}?\n\nThis will instantly submit Market orders to the respective broker(s) to close these positions.`,
+                message: hasMpp
+                    ? `Are you sure you want to exit ${count} selected position${count > 1 ? 's' : ''}?\n\nEligible option positions will place async MPP Limit @ LTP orders (auto-chasing until filled); others will exit at Market.`
+                    : `Are you sure you want to Market Exit ${count} selected position${count > 1 ? 's' : ''}?\n\nThis will instantly submit Market orders to the respective broker(s) to close these positions.`,
                 onConfirm: () => executeExit(targetPositions),
                 onCancel: () => setModalConfig(null)
             });
         } else {
-            if (filteredPositions.length === 0) {
-                addToast("No running positions available to close.", "info");
+            const targetPositions = filteredPositions.filter(p => p.mpp_status !== 'PENDING');
+            if (targetPositions.length === 0) {
+                addToast(filteredPositions.length > 0 ? "All displayed positions already have active pending MPP orders." : "No running positions available to close.", "info");
                 return;
             }
-            const count = filteredPositions.length;
-            const targetPositions = [...filteredPositions];
+            const count = targetPositions.length;
+            const hasMpp = targetPositions.some(p => p.mpp_eligible);
             setModalConfig({
                 title: "Confirm Close All Positions",
                 positions: targetPositions,
-                message: `⚠️ WARNING: Are you sure you want to Market Exit ALL ${count} currently displayed position${count > 1 ? 's' : ''}?\n\nThis will immediately place Market orders across all brokers to flatten these positions.`,
+                message: hasMpp
+                    ? `⚠️ WARNING: Are you sure you want to exit ALL ${count} actionable displayed position${count > 1 ? 's' : ''}?\n\nEligible option positions will place async MPP Limit @ LTP orders; remaining positions will exit immediately at Market.`
+                    : `⚠️ WARNING: Are you sure you want to Market Exit ALL ${count} currently displayed position${count > 1 ? 's' : ''}?\n\nThis will immediately place Market orders across all brokers to flatten these positions.`,
                 onConfirm: () => executeExit(targetPositions),
                 onCancel: () => setModalConfig(null)
             });
@@ -1301,8 +1676,12 @@ function Dashboard({ user, onLogout }) {
                 if (data.results && data.results.length > 0) {
                     const exitedIds = new Set();
                     const exitedFallbackKeys = new Set();
+                    const pendingByKey = new Map();
                     data.results.forEach(r => {
-                        if (r.success) {
+                        if (r.success && r.status === "PENDING") {
+                            addToast(`⏳ ${r.broker} - ${r.symbol}: ${r.message || `MPP Limit @ ₹${Number(r.limit_price || 0).toFixed(2)}`}`, 'info');
+                            pendingByKey.set(`${r.broker}:${r.client_id || ''}:${r.symbol}`, r);
+                        } else if (r.success) {
                             addToast(`✅ ${r.broker} - ${r.symbol}: Placed successfully`, 'success');
                             if (r.id) {
                                 exitedIds.add(r.id);
@@ -1313,8 +1692,24 @@ function Dashboard({ user, onLogout }) {
                             addToast(`❌ ${r.broker} - ${r.symbol} Failed: ${r.message}`, 'error');
                         }
                     });
-                    if (exitedIds.size > 0 || exitedFallbackKeys.size > 0) {
-                        setPositions(prev => prev.filter(p => !exitedIds.has(p.id) && !exitedFallbackKeys.has(`${p.broker}:${p.client_id || ''}:${p.symbol}`)));
+                    if (exitedIds.size > 0 || exitedFallbackKeys.size > 0 || pendingByKey.size > 0) {
+                        setPositions(prev => prev
+                            .filter(p => !exitedIds.has(p.id) && !exitedFallbackKeys.has(`${p.broker}:${p.client_id || ''}:${p.symbol}`))
+                            .map(p => {
+                                const pend = pendingByKey.get(`${p.broker}:${p.client_id || ''}:${p.symbol}`);
+                                return pend ? {
+                                    ...p,
+                                    mpp_status: 'PENDING',
+                                    broker_order_id: pend.broker_order_id || '',
+                                    limit_price: pend.limit_price || p.ltp,
+                                    order_mode: pend.order_mode || 'LIMIT',
+                                    auto_chase: pend.auto_chase !== false,
+                                } : p;
+                            })
+                        );
+                        if (pendingByKey.size > 0) {
+                            fetchPendingMpp();
+                        }
                     }
                 }
             } else {
@@ -1518,6 +1913,18 @@ function Dashboard({ user, onLogout }) {
                 <DraggableConfirmationModal modalConfig={modalConfig} />
             )}
 
+            {/* ── Draggable Edit MPP Limit Order Modal ── */}
+            {editMppOrder && (
+                <DraggableEditMppModal
+                    order={editMppOrder}
+                    livePosition={positions.find(p => buildMppPositionKey(p) === buildMppPositionKey(editMppOrder)) || editMppOrder}
+                    busy={mppBusyKey === (editMppOrder.broker_order_id || buildMppPositionKey(editMppOrder))}
+                    onClose={() => setEditMppOrder(null)}
+                    onSave={handleSaveMppLimit}
+                    onCancelOrder={handleCancelMppOrder}
+                />
+            )}
+
             {/* ══════════════════════════════════
                 TOP NAVIGATION BAR
                 ══════════════════════════════════ */}
@@ -1655,6 +2062,21 @@ function Dashboard({ user, onLogout }) {
                                 <span className="metric-strip-label">In Loss:</span>
                                 <span className="metric-strip-value tabular negative">{inLoss}</span>
                             </div>
+                            <div
+                                className={`metric-strip-item ${mergedPendingMpp.length > 0 ? 'metric-strip-clickable' : ''} ${pendingOnly ? 'metric-strip-active' : ''}`}
+                                title={mergedPendingMpp.length > 0 ? (pendingOnly ? 'Click to show all Running positions' : 'Click to filter pending MPP orders') : 'Pending MPP orders'}
+                                onClick={() => {
+                                    if (mergedPendingMpp.length > 0 || pendingOnly) {
+                                        setActiveTab('running');
+                                        setPendingOnly(v => !v);
+                                    }
+                                }}
+                            >
+                                <span className="metric-strip-label">Pending Orders:</span>
+                                <span className={`metric-strip-value tabular ${mergedPendingMpp.length > 0 ? 'warning' : 'neutral'}`}>
+                                    {mergedPendingMpp.length}
+                                </span>
+                            </div>
                         </div>
                     );
                 })()}
@@ -1785,6 +2207,15 @@ function Dashboard({ user, onLogout }) {
                                     >
                                         Clear Selection
                                     </button>
+                                    {pendingOnly && (
+                                        <button
+                                            type="button"
+                                            className="btn-cancel-action"
+                                            onClick={() => setPendingOnly(false)}
+                                        >
+                                            Show All Running
+                                        </button>
+                                    )}
                                 </div>
                                 <div className="pagination-controls">
                                     <button className="page-nav-btn" onClick={() => setCurrentPage(p => Math.max(1, p - 1))} disabled={currentPage <= 1}>&lt;</button>
@@ -1822,17 +2253,20 @@ function Dashboard({ user, onLogout }) {
                                             </tr>
                                         ) : (
                                             paginatedPositions.map(pos => {
-                                                const isSelected = selectedIds.has(pos.id);
+                                                const isPendingMpp = pos.mpp_status === 'PENDING';
+                                                const isSelected = !isPendingMpp && selectedIds.has(pos.id);
                                                 const side = (pos.transaction_type || pos.transaction || (pos.quantity > 0 ? 'BUY' : 'SELL')).toUpperCase();
                                                 const pnlVal = pos.pnl || 0;
                                                 const ltpVal = pos.ltp || pos.avg_price || 0;
+                                                const rowMppOrder = { ...pos, position_key: buildMppPositionKey(pos) };
+                                                const isRowBusy = isActionLocked || mppBusyKey === (pos.broker_order_id || rowMppOrder.position_key);
 
                                                 return (
                                                     <tr key={pos.id} className={isSelected ? 'row-selected' : ''} onClick={e => {
-                                                        if (e.target.tagName !== 'INPUT' && e.target.tagName !== 'BUTTON') handleSelectRow(pos.id);
+                                                        if (!isPendingMpp && e.target.tagName !== 'INPUT' && e.target.tagName !== 'BUTTON') handleSelectRow(pos.id);
                                                     }}>
                                                         <td className="td-checkbox" onClick={e => e.stopPropagation()}>
-                                                            <input type="checkbox" checked={isSelected} onChange={() => handleSelectRow(pos.id)} />
+                                                            <input type="checkbox" checked={isSelected} disabled={isPendingMpp} onChange={() => !isPendingMpp && handleSelectRow(pos.id)} />
                                                         </td>
                                                         <td>{getDisplayUsername(pos)}</td>
                                                         <td>{pos.broker}</td>
@@ -1850,22 +2284,52 @@ function Dashboard({ user, onLogout }) {
                                                         </td>
                                                         <td className="text-right tabular">{ltpVal.toFixed(2)}</td>
                                                         <td className="text-center" onClick={e => e.stopPropagation()}>
-                                                            <button
-                                                                className="btn-action-close"
-                                                                disabled={isActionLocked}
-                                                                onClick={e => {
-                                                                    e.stopPropagation();
-                                                                    setModalConfig({
-                                                                        title: "Confirm Market Exit",
-                                                                        positions: [pos],
-                                                                        message: `Are you sure you want to Market Exit this position (${pos.symbol})?\n\nThis will instantly submit a Market order to close this position.`,
-                                                                        onConfirm: () => executeExit([pos]),
-                                                                        onCancel: () => setModalConfig(null)
-                                                                    });
-                                                                }}
-                                                            >
-                                                                Close
-                                                            </button>
+                                                            {isPendingMpp ? (
+                                                                <div className="mpp-row-actions">
+                                                                    <span
+                                                                        className="side-badge mpp-badge-pending"
+                                                                        title={`Pending MPP Order ${pos.broker_order_id || ''} (${pos.auto_chase !== false ? 'Auto-Chase' : 'Pinned'})`}
+                                                                    >
+                                                                        ₹{Number(pos.limit_price || ltpVal).toFixed(2)} · {pos.auto_chase !== false ? 'Auto' : 'Pin'}
+                                                                    </span>
+                                                                    <button
+                                                                        type="button"
+                                                                        className="btn-action-edit"
+                                                                        disabled={isRowBusy}
+                                                                        onClick={() => setEditMppOrder(rowMppOrder)}
+                                                                    >
+                                                                        Edit
+                                                                    </button>
+                                                                    <button
+                                                                        type="button"
+                                                                        className="btn-action-close"
+                                                                        disabled={isRowBusy}
+                                                                        onClick={() => handleCancelMppOrder(rowMppOrder)}
+                                                                    >
+                                                                        Cancel
+                                                                    </button>
+                                                                </div>
+                                                            ) : (
+                                                                <button
+                                                                    className="btn-action-close"
+                                                                    disabled={isActionLocked}
+                                                                    title={pos.mpp_eligible ? 'Place async MPP Limit @ LTP exit order' : 'Place Market exit order'}
+                                                                    onClick={e => {
+                                                                        e.stopPropagation();
+                                                                        setModalConfig({
+                                                                            title: pos.mpp_eligible ? "Confirm MPP Limit Exit" : "Confirm Market Exit",
+                                                                            positions: [pos],
+                                                                            message: pos.mpp_eligible
+                                                                                ? `Are you sure you want to submit an async MPP Limit exit order for ${pos.symbol} @ live LTP?\n\nDRMT will automatically chase LTP until filled, or you can edit/cancel the limit price anytime.`
+                                                                                : `Are you sure you want to Market Exit this position (${pos.symbol})?\n\nThis will instantly submit a Market order to close this position.`,
+                                                                            onConfirm: () => executeExit([pos]),
+                                                                            onCancel: () => setModalConfig(null)
+                                                                        });
+                                                                    }}
+                                                                >
+                                                                    Close
+                                                                </button>
+                                                            )}
                                                         </td>
                                                     </tr>
                                                 );

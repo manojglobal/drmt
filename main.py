@@ -291,6 +291,10 @@ async def on_startup(app: web.Application):
         start_axis_token_refresh_worker(interval_seconds=780),
         name="axis_token_refresh_worker"
     )
+
+    # 13. Restore Pending MPP Exit Monitors (restart recovery)
+    from execution.mpp_monitor import mpp_monitor
+    await mpp_monitor.restore_pending_monitors()
     
     await logger_system.info("Application startup complete.")
 
@@ -300,6 +304,10 @@ async def on_cleanup(app: web.Application):
     
     # 1. Stop Core Engine (cancels all per-user polling tasks, closes aiohttp & redis sessions)
     await core_engine.stop()
+
+    # 1b. Stop Async MPP Monitors cleanly
+    from execution.mpp_monitor import mpp_monitor
+    await mpp_monitor.stop_all()
     
     # 2. Close Email Session
     await close_email_session()

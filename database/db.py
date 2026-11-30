@@ -107,6 +107,11 @@ class DatabasePool:
                                 logger.debug(f"Ignoring duplicate column error during migration 005: {e}")
                             else:
                                 raise
+
+            mig_006 = os.path.join(bundle_dir, "migrations", "006_pending_mpp_orders.sql")
+            if os.path.exists(mig_006):
+                with open(mig_006, 'r') as f:
+                    await conn.executescript(f.read())
             await conn.commit()
         
         self._initialized = True

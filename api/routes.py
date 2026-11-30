@@ -175,12 +175,16 @@ async def exit_positions(request: web.Request):
         f"🚨 [EXIT TRIGGERED] user='{user.username}' (id={user.id}) | Total: {len(positions)} position(s) | Targets: {symbol_list}"
     )
 
-    success_count, results = await mass_exit(positions, credentials)
+    uid = locals().get("user").id if locals().get("user") is not None and hasattr(locals().get("user"), "id") else 1
+    try:
+        success_count, results = await mass_exit(positions, credentials, user_id=uid)
+    except TypeError:
+        success_count, results = await mass_exit(positions, credentials)
     
-    # Write only successfully exited positions to SQLite
+    # Write only immediately-executed exits to SQLite (pending MPP exits commit when filled)
     async with get_db() as db:
         for r in results:
-            if r.get("success"):
+            if r.get("success") and r.get("status") != "PENDING":
                 pos = r["position"]
                 exit_price = pos.ltp if pos.ltp != 0 else pos.avg_price
                 await db.execute("""
@@ -194,7 +198,7 @@ async def exit_positions(request: web.Request):
     try:
         from core.engine import core_engine
         if core_engine and getattr(core_engine, "redis_pool", None):
-            exited_ids = {r["position"].id for r in results if r.get("success") and r.get("position")}
+            exited_ids = {r["position"].id for r in results if r.get("success") and r.get("status") != "PENDING" and r.get("position")}
             if exited_ids:
                 redis_key = f"positions:{user.id}"
                 cached_val = await core_engine.redis_pool.get(redis_key)
@@ -213,7 +217,13 @@ async def exit_positions(request: web.Request):
             "client_id": r["position"].client_id if r.get("position") else "",
             "symbol": r["symbol"],
             "success": r["success"],
-            "message": r["message"]
+            "message": r["message"],
+            "status": r.get("status", "EXECUTED" if r.get("success") else "FAILED"),
+            "order_mode": r.get("order_mode", "MARKET"),
+            "broker_order_id": r.get("broker_order_id", ""),
+            "limit_price": r.get("limit_price", 0.0),
+            "auto_chase": r.get("auto_chase", True),
+            "instrument_type": r.get("instrument_type", ""),
         }
         for r in results
     ]
@@ -805,5 +815,116 @@ async def trigger_market_close_report(request: web.Request):
     except Exception as e:
         logger.error(f"❌ Error generating market-close statistics: {e}", exc_info=True)
         return web.json_response({"success": False, "message": f"Failed to send market-close report: {e}"}, status=500)
+
+
+async def _load_working_cred(broker: str, client_id: str) -> Credential | None:
+    """Loads a working Credential record for manual MPP modify/cancel routes."""
+    cid = str(client_id or "").strip()
+    brk = str(broker or "").strip().upper()
+    if not cid:
+        return None
+    async with get_db() as db:
+        db.row_factory = None
+        async with db.execute(
+            """
+            SELECT id, broker, client_id, api_key, api_secret, totp_secret, password,
+                   static_ip, fingerprint, status, token, token_updated_at, sid, base_url,
+                   sub_account_id, public_key, refresh_token, mobile_number, mpin
+            FROM credentials
+            WHERE UPPER(client_id) = ?
+              AND (? = '' OR UPPER(broker) = ?)
+              AND status = 'working'
+            LIMIT 1
+            """,
+            (cid.upper(), brk, brk),
+        ) as cursor:
+            row = await cursor.fetchone()
+    if not row:
+        return None
+    return _credential_from_row(row, get_dynamic_credentials(row[2]))
+
+
+@routes.get('/api/mpp/pending')
+async def get_pending_mpp_orders(request: web.Request):
+    """Returns currently active async MPP pending limit exit orders."""
+    await require_auth(request)
+    from execution.mpp_monitor import mpp_monitor
+    orders = mpp_monitor.get_pending_orders()
+    return web.json_response({"success": True, "orders": orders})
+
+
+@routes.post('/api/mpp/update-limit')
+async def update_mpp_limit_price(request: web.Request):
+    """Synchronously modifies a pending MPP order's limit price at the broker."""
+    await require_auth(request)
+    try:
+        data = await request.json()
+    except Exception:
+        return web.json_response({"success": False, "message": "Invalid JSON body."}, status=400)
+
+    position_key = str(data.get("position_key") or "").strip()
+    broker_order_id = str(data.get("broker_order_id") or "").strip()
+    if not position_key and not broker_order_id:
+        return web.json_response(
+            {"success": False, "message": "Missing position_key or broker_order_id."},
+            status=400,
+        )
+
+    try:
+        new_price = float(data.get("limit_price") or 0.0)
+    except (TypeError, ValueError):
+        new_price = 0.0
+    if new_price <= 0:
+        return web.json_response(
+            {"success": False, "message": "limit_price must be a positive number."},
+            status=400,
+        )
+
+    auto_chase = data.get("auto_chase") if "auto_chase" in data else None
+    if auto_chase is not None:
+        auto_chase = bool(auto_chase)
+
+    cred = await _load_working_cred(str(data.get("broker") or ""), str(data.get("client_id") or ""))
+    from execution.mpp_monitor import mpp_monitor
+    res = await mpp_monitor.update_limit_price(
+        position_key=position_key,
+        broker_order_id=broker_order_id,
+        new_price=new_price,
+        cred=cred,
+        auto_chase=auto_chase,
+    )
+    st = res.get("status")
+    status_code = 200 if (res.get("success") or st in ("EXECUTED", "CANCELLED")) else (404 if st == "NOT_FOUND" else 400)
+    return web.json_response(res, status=status_code)
+
+
+@routes.post('/api/mpp/cancel')
+async def cancel_mpp_order(request: web.Request):
+    """Cancels a pending MPP exit limit order at the broker so the position unlocks."""
+    await require_auth(request)
+    try:
+        data = await request.json()
+    except Exception:
+        return web.json_response({"success": False, "message": "Invalid JSON body."}, status=400)
+
+    position_key = str(data.get("position_key") or "").strip()
+    broker_order_id = str(data.get("broker_order_id") or "").strip()
+    if not position_key and not broker_order_id:
+        return web.json_response(
+            {"success": False, "message": "Missing position_key or broker_order_id."},
+            status=400,
+        )
+
+    cred = await _load_working_cred(str(data.get("broker") or ""), str(data.get("client_id") or ""))
+    from execution.mpp_monitor import mpp_monitor
+    res = await mpp_monitor.cancel_order(
+        position_key=position_key,
+        broker_order_id=broker_order_id,
+        cred=cred,
+    )
+    st = res.get("status")
+    status_code = 200 if (res.get("success") or st in ("EXECUTED", "CANCELLED")) else (404 if st == "NOT_FOUND" else 400)
+    return web.json_response(res, status=status_code)
+
 
 

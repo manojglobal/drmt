@@ -39,7 +39,82 @@ async def execute_exit_order(pos: Position, cred: Credential) -> bool:
             return False
 
 
-async def mass_exit(positions: List[Position], credentials: List[Credential]) -> tuple[int, List[dict]]:
+async def _execute_position_exit(pos: Position, cred: Credential, user_id: int = 1):
+    """Routes MPP-eligible positions to async Limit placement+monitor, preserving legacy Market exits elsewhere."""
+    from execution.mpp_brokers import fetch_mpp_live_ltp, place_mpp_exit_order
+    from execution.mpp_eligible import classify_instrument_type, is_mpp_eligible, round_tick_price
+    from execution.mpp_monitor import mpp_monitor
+
+    if not is_mpp_eligible(pos):
+        return await execute_exit_order(pos, cred)
+
+    if mpp_monitor.has_active_pending(pos):
+        return {
+            "success": False,
+            "status": "PENDING",
+            "message": "MPP exit order already pending for this position",
+            "order_mode": "LIMIT",
+        }
+
+    seed_ltp = pos.ltp if pos.ltp and pos.ltp > 0 else pos.avg_price
+    live_ltp = await fetch_mpp_live_ltp(pos, cred, fallback_ltp=seed_ltp)
+    limit_price = round_tick_price(live_ltp or seed_ltp or 0.05)
+    if limit_price <= 0:
+        return {
+            "success": False,
+            "status": "FAILED",
+            "message": "Unable to determine valid LTP for MPP limit order",
+            "order_mode": "LIMIT",
+        }
+
+    placed = await place_mpp_exit_order(pos, cred, limit_price)
+    if not placed.get("success"):
+        return {
+            "success": False,
+            "status": "FAILED",
+            "message": str(placed.get("message") or "Broker rejected MPP limit exit order"),
+            "order_mode": "LIMIT",
+            "limit_price": limit_price,
+        }
+
+    broker_order_id = str(placed.get("broker_order_id") or "")
+    immediate_price = float(placed.get("immediate_price") or 0.0)
+    inst_type = classify_instrument_type(pos)
+    if immediate_price > 0 or not broker_order_id:
+        if immediate_price > 0:
+            pos.ltp = immediate_price
+        return {
+            "success": True,
+            "status": "EXECUTED",
+            "message": f"MPP order filled immediately @ ₹{(immediate_price or limit_price):.2f}",
+            "broker_order_id": broker_order_id,
+            "limit_price": limit_price,
+            "order_mode": "LIMIT",
+            "instrument_type": inst_type,
+        }
+
+    entry = await mpp_monitor.register_and_start(
+        user_id=user_id,
+        pos=pos,
+        cred=cred,
+        broker_order_id=broker_order_id,
+        limit_price=limit_price,
+        auto_chase=True,
+    )
+    return {
+        "success": True,
+        "status": "PENDING",
+        "message": f"MPP Limit placed @ ₹{entry.limit_price:.2f} (chasing every {entry.chase_interval_sec}s)",
+        "broker_order_id": entry.broker_order_id,
+        "limit_price": entry.limit_price,
+        "order_mode": "LIMIT",
+        "auto_chase": entry.auto_chase,
+        "instrument_type": entry.instrument_type,
+        "chase_interval_sec": entry.chase_interval_sec,
+    }
+
+
+async def mass_exit(positions: List[Position], credentials: List[Credential], user_id: int = 1) -> tuple[int, List[dict]]:
     """Executes a mass exit for multiple positions concurrently through the core engine."""
     await logger_exit.info(f"🚨 [MASS EXIT START] Initiating square-off for {len(positions)} position(s)...")
     t0 = time.monotonic()
@@ -71,7 +146,7 @@ async def mass_exit(positions: List[Position], credentials: List[Credential]) ->
             })
             continue
             
-        task = asyncio.create_task(execute_exit_order(pos, cred))
+        task = asyncio.create_task(_execute_position_exit(pos, cred, user_id=user_id))
         tasks.append(task)
         task_positions.append(pos)
         
@@ -79,6 +154,26 @@ async def mass_exit(positions: List[Position], credentials: List[Credential]) ->
     
     results = list(missing_results)
     for pos, res in zip(task_positions, raw_results):
+        if isinstance(res, dict):
+            is_success = bool(res.get("success"))
+            status = str(res.get("status") or ("EXECUTED" if is_success else "FAILED"))
+            if is_success and status != "PENDING" and pos:
+                mark_position_as_exited(pos)
+            entry = {
+                "broker": pos.broker,
+                "symbol": pos.symbol,
+                "success": is_success,
+                "message": str(res.get("message") or ""),
+                "position": pos,
+                "status": status,
+                "order_mode": res.get("order_mode", "LIMIT"),
+            }
+            for opt_key in ("broker_order_id", "limit_price", "auto_chase", "instrument_type", "chase_interval_sec"):
+                if opt_key in res and res[opt_key] is not None:
+                    entry[opt_key] = res[opt_key]
+            results.append(entry)
+            continue
+
         is_success = res is True
         if is_success and pos:
             mark_position_as_exited(pos)

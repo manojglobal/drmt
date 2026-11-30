@@ -636,7 +636,7 @@ body {
 /* Live Metrics Horizontal Strip */
 .metrics-strip-container {
     display: grid;
-    grid-template-columns: repeat(5, 1fr);
+    grid-template-columns: repeat(6, 1fr);
     align-items: center;
     background-color: var(--bg-panel);
     border: 1px solid var(--border-color);
@@ -655,6 +655,16 @@ body {
     padding: 0 12px;
     font-size: 12.5px;
     border-right: 1px solid var(--border-color);
+}
+
+.metric-strip-item.metric-strip-clickable {
+    cursor: pointer;
+    transition: background-color 0.15s;
+}
+
+.metric-strip-item.metric-strip-clickable:hover,
+.metric-strip-item.metric-strip-active {
+    background-color: var(--bg-hover);
 }
 
 .metric-strip-item:last-child {
@@ -681,6 +691,10 @@ body {
 
 .metric-strip-value.negative {
     color: var(--danger, #ef4444);
+}
+
+.metric-strip-value.warning {
+    color: var(--warning, #f59e0b);
 }
 
 @media (max-width: 900px) {
@@ -2003,3 +2017,161 @@ body {
         display: none;
     }
 }
+
+/* ══════════════════════════════════
+   MPP ROW ACTIONS & EDIT MODAL
+   (Using DRMT native design tokens)
+   ══════════════════════════════════ */
+.mpp-row-actions {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+}
+
+.mpp-badge-pending {
+    background: rgba(245, 158, 11, 0.14);
+    color: var(--warning);
+    white-space: nowrap;
+}
+
+.btn-action-edit {
+    background: var(--bg-surface);
+    color: var(--text-primary);
+    border: 1px solid var(--border-color);
+    padding: 4px 12px;
+    border-radius: var(--radius-sm);
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: all 0.2s;
+}
+
+.btn-action-edit:hover:not(:disabled) {
+    background: var(--bg-hover);
+    border-color: var(--text-muted);
+}
+
+.btn-action-edit:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+}
+
+.mpp-btn-secondary {
+    background: var(--bg-surface);
+    color: var(--text-primary);
+    border: 1px solid var(--border-color);
+    cursor: pointer;
+    font-family: var(--font-sans);
+    transition: all 0.2s;
+}
+
+.mpp-btn-secondary:hover:not(:disabled) {
+    background: var(--bg-hover);
+    border-color: var(--text-muted);
+}
+
+.mpp-btn-secondary:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+}
+
+.mpp-modal-summary {
+    background: var(--bg-surface);
+    border: 1px solid var(--border-color);
+    border-radius: var(--radius-md);
+    padding: 12px 14px;
+    margin-bottom: 18px;
+}
+
+.mpp-summary-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-bottom: 8px;
+    color: var(--text-primary);
+    font-size: 14px;
+}
+
+.mpp-summary-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 6px 12px;
+    font-size: 12px;
+    color: var(--text-secondary);
+}
+
+.mpp-summary-grid strong {
+    color: var(--text-primary);
+}
+
+.mpp-form-group {
+    margin-bottom: 14px;
+}
+
+.mpp-input-group {
+    display: flex;
+    align-items: stretch;
+    gap: 8px;
+}
+
+.mpp-input-group input {
+    flex: 1;
+}
+
+.mpp-snap-btn {
+    padding: 0 14px;
+    border-radius: var(--radius-md);
+    font-size: 12px;
+    font-weight: 600;
+    white-space: nowrap;
+}
+
+.mpp-chase-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-bottom: 18px;
+    font-size: 12.5px;
+    color: var(--text-secondary);
+    cursor: pointer;
+    user-select: none;
+}
+
+.mpp-chase-row input {
+    accent-color: var(--accent);
+    width: 14px;
+    height: 14px;
+    cursor: pointer;
+}
+
+.mpp-error-inline {
+    margin-bottom: 16px;
+    padding: 10px 12px;
+    font-size: 12.5px;
+}
+
+.mpp-modal-footer {
+    justify-content: space-between;
+    align-items: center;
+    gap: 10px;
+}
+
+.mpp-footer-right {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+}
+
+.mpp-footer-cancel-order {
+    padding: 10px 14px;
+    border-radius: var(--radius-md);
+    font-size: 13px;
+}
+
+.mpp-footer-save {
+    width: auto;
+    padding: 10px 20px;
+}
+

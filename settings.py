@@ -38,6 +38,7 @@ class Settings(BaseSettings):
     DRMT_DROPBOX_FILE_PATH: str = "/plato_client_credentials.csv"
     ALICE_BLUE_FLOW: str = "WEB"  # "WEB" (OMK Web Execution) or "SDK" (Open-API SDK Flow)
     FLATTRADE_FLOW: str = "SDK"   # "SDK" (Pi Connect SDK Flow) or "WEB" (Emerge Web Flow)
+    MPP_MONITOR_RATE_LIMIT_PER_MIN: int = 60  # Global background MPP monitoring ceiling across all brokers
     BLOCKED_RECHECK_INTERVAL_SEC: int = 90  # 1.5 minutes interval for blocked credentials recovery
     MARKET_OPEN_HOUR: int = 9
     MARKET_OPEN_MINUTE: int = 15
